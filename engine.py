@@ -71,7 +71,19 @@ class Engine:
         # Initialize shaders
         self.quad_shader_program = self._create_quad_shader_program()
         self.grid_shader_program = self._create_grid_shader_program()
+        
+        # Try to create compute shader, fall back to CPU if not available
+        self.use_cpu_raytracing = False
         self.compute_program = self._create_compute_program()
+        
+        if self.use_cpu_raytracing:
+            print("\n" + "="*60)
+            print("⚠️  macOS COMPATIBILITY MODE")
+            print("="*60)
+            print("Compute shaders not available - using CPU ray tracing")
+            print("Performance: ~1-5 FPS (slower than GPU)")
+            print("This is normal on macOS which doesn't support OpenGL 4.3")
+            print("="*60 + "\n")
         
         # Create UBOs (Uniform Buffer Objects)
         self.camera_ubo = glGenBuffers(1)
@@ -162,19 +174,14 @@ class Engine:
             
             glDeleteShader(compute_shader)
             
-            print("✓ Compute shader compiled successfully")
+            print("✓ Compute shader compiled successfully - using GPU ray tracing")
             return program
         except Exception as e:
-            print(f"\n⚠️  WARNING: Compute shader compilation failed!")
-            print(f"Error: {e}")
-            print("\nThis is expected on macOS, which doesn't support OpenGL 4.3 compute shaders.")
-            print("The simulation needs compute shaders for GPU ray tracing.")
-            print("\nTo run this simulation, you need:")
-            print("  1. Linux or Windows with OpenGL 4.3+ support, OR")
-            print("  2. Use the C++ version which may have better macOS compatibility")
-            print("\nAlternatively, we could implement a Metal/MoltenVK version for macOS.")
-            glfw.terminate()
-            sys.exit(1)
+            # Fall back to CPU ray tracing
+            print(f"⚠️  Compute shader not available (macOS limitation)")
+            print(f"   Enabling CPU fallback mode...")
+            self.use_cpu_raytracing = True
+            return 0  # Dummy program ID
     
     def _create_quad_vao(self) -> Tuple[int, int]:
         """Create VAO and texture for fullscreen quad."""
@@ -302,31 +309,51 @@ class Engine:
         glBindVertexArray(0)
         glEnable(GL_DEPTH_TEST)
     
-    def dispatch_compute(self, camera):
-        """Dispatch compute shader for ray tracing."""
+    def dispatch_compute(self, camera, objects):
+        """Dispatch compute shader for ray tracing (or use CPU fallback)."""
         # Determine resolution
         cw = self.COMPUTE_WIDTH if camera.moving else 200
         ch = self.COMPUTE_HEIGHT if camera.moving else 150
+        
+        # Use lower resolution for CPU mode
+        if self.use_cpu_raytracing:
+            cw = 100 if camera.moving else 100
+            ch = 75 if camera.moving else 75
         
         # Reallocate texture if needed
         glBindTexture(GL_TEXTURE_2D, self.texture)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, None)
         
-        # Use compute program and upload UBOs
-        glUseProgram(self.compute_program)
-        self.upload_camera_ubo(camera)
-        self.upload_disk_ubo()
-        
-        # Bind texture as image unit 0
-        glBindImageTexture(0, self.texture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8)
-        
-        # Dispatch compute shader
-        groups_x = int(np.ceil(cw / 16.0))
-        groups_y = int(np.ceil(ch / 16.0))
-        glDispatchCompute(groups_x, groups_y, 1)
-        
-        # Synchronize
-        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+        if self.use_cpu_raytracing:
+            # CPU ray tracing
+            from cpu_raytracer import render_cpu
+            
+            # Get disk parameters
+            r1 = SagA.r_s * 2.2
+            r2 = SagA.r_s * 5.2
+            
+            # Render on CPU
+            image_data = render_cpu(cw, ch, camera, objects, r1, r2)
+            
+            # Upload to texture
+            glBindTexture(GL_TEXTURE_2D, self.texture)
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, image_data)
+        else:
+            # GPU compute shader
+            glUseProgram(self.compute_program)
+            self.upload_camera_ubo(camera)
+            self.upload_disk_ubo()
+            
+            # Bind texture as image unit 0
+            glBindImageTexture(0, self.texture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8)
+            
+            # Dispatch compute shader
+            groups_x = int(np.ceil(cw / 16.0))
+            groups_y = int(np.ceil(ch / 16.0))
+            glDispatchCompute(groups_x, groups_y, 1)
+            
+            # Synchronize
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
     
     def upload_camera_ubo(self, camera):
         """Upload camera data to UBO."""

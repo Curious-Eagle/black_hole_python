@@ -133,7 +133,7 @@ def main():
         # Dispatch compute shader for ray tracing
         glViewport(0, 0, engine.WIDTH, engine.HEIGHT)
         engine.upload_objects_ubo(objects)
-        engine.dispatch_compute(camera)
+        engine.dispatch_compute(camera, objects)
         
         # Draw fullscreen quad with ray-traced result
         engine.draw_fullscreen_quad()
